@@ -3,52 +3,20 @@ name: Deploy to GitHub Pages
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
 
 concurrency:
-  group: github-pages
+  group: ${{ github.event_name == 'pull_request' && format('github-pages-review-{0}', github.event.pull_request.number) || 'github-pages' }}
   cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  pages:
+    uses: DanielKRing1/web-toolkit/.github/workflows/pages.yml@db9c7f87fbeaa6e7751ca4838d3db855632a7744
     permissions:
       contents: read
-      pages: read
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
-        id: pages
-      - name: Require a root-level Pages hostname
-        env:
-          BASE_PATH: ${{ steps.pages.outputs.base_path }}
-        run: |
-          case "$BASE_PATH" in
-            ""|/) ;;
-            *) echo "Configure the custom subdomain in Pages before deploying. This app uses root-relative resources."; exit 1 ;;
-          esac
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: '24'
-          cache: npm
-      - run: npm ci
-      - name: Provision pinned browser models
-        run: npm run setup:models
-      - run: npm run build
-      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
-        with:
-          path: dist
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
       pages: write
       id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
-        id: deployment
+    with:
+      require-root-path: true
+      prepare-script: scripts/prepare-pages.sh

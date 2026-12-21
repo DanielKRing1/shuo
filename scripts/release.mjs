@@ -1,5 +1,6 @@
+import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import { prepareModelParts, writeModelParts } from './model-parts.mjs';
 
@@ -9,6 +10,7 @@ function walk(dir) {
 }
 /** Build adapter: stable input ID, immutable files, SHA-256 manifest; no server state. */
 export function releaseBuild() {
+  const offlineToolkit = readFileSync(createRequire(import.meta.url).resolve('@danielkring1/offline-toolkit'), 'utf8');
   const modelResources = prepareModelParts();
   let outDir = 'dist';
   const staticFiles = walk('public').filter(path => !/^public\/(models|vendor|data)\//.test(path) && path !== 'public/sw.js' && path !== 'public/speech-worker.js');
@@ -42,7 +44,13 @@ export function releaseBuild() {
     plugin: {
       name: 'verified-app-release', apply: 'build', enforce: 'post',
       configResolved(config) { outDir = config.build.outDir; },
-      writeBundle() { writeModelParts(outDir, modelResources); },
+      writeBundle() {
+        const workerPath = join(outDir, 'sw.js');
+        const worker = readFileSync(workerPath, 'utf8')
+          .replace("importScripts('/offline-toolkit.js');", offlineToolkit);
+        writeFileSync(workerPath, worker);
+        writeModelParts(outDir, modelResources);
+      },
       transformIndexHtml(html) { return html.replace('/favicon.svg', routes['/favicon.svg']); },
       generateBundle: {
         order: 'post',
