@@ -19,6 +19,7 @@
     "vitest": "5.0.3"
   },
   "dependencies": {
+    "@danielkring1/offline-toolkit": "git+https://github.com/DanielKRing1/web-toolkit.git#db9c7f87fbeaa6e7751ca4838d3db855632a7744",
     "@huggingface/transformers": "3.8.1",
     "pinyin-pro": "3.27.0"
   }

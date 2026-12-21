@@ -1,4 +1,5 @@
 /* Protocol 1. App releases are selected explicitly; worker upgrades wait for old tabs to close. */
+importScripts('/offline-toolkit.js');
 const FILES = 'say-less-app-files-v1';
 const DB = 'say-less-app-releases-v1';
 const validVersion = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -38,31 +39,26 @@ function validate(manifest, version) {
   if (!manifest.routes['/'] || Object.entries(manifest.routes).some(([route, url]) => !route.startsWith('/') || !urls.has(url))) throw Error('Invalid release routes.');
   return manifest;
 }
-async function verified(response, asset) {
-  if (!response?.ok || response.type === 'opaque') return false;
-  const bytes = await response.clone().arrayBuffer();
-  if (bytes.byteLength !== asset.bytes) return false;
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('') === asset.sha256;
-}
+const { obtain, complete: allVerified, stage } = globalThis.OfflineToolkit;
 async function download(url) {
   const response = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(60000), redirect: 'error' });
   if (!response.ok) throw Error(`Download failed (${response.status}): ${url}`);
   return response;
 }
-async function file(asset, allowNetwork) {
-  const cache = await caches.open(FILES);
-  const cached = await cache.match(asset.url);
-  if (await verified(cached, asset)) return cached;
-  if (!allowNetwork) return null;
-  const response = await download(asset.url);
-  if (!await verified(response, asset)) throw Error(`File verification failed: ${asset.url}`);
-  await cache.put(asset.url, response.clone());
-  return response;
+function filePolicy(cache, asset) {
+  return {
+    lookup: [() => cache.match(asset.url)],
+    download: () => download(asset.url),
+    save: verified => cache.put(asset.url, verified),
+    saveReused: false,
+  };
+}
+async function file(asset) {
+  return (await obtain(asset, filePolicy(await caches.open(FILES), asset))).response;
 }
 async function complete(manifest) {
-  for (const asset of manifest.assets) if (!await file(asset, false)) return false;
-  return true;
+  const cache = await caches.open(FILES);
+  return allVerified(manifest.assets, asset => cache.match(asset.url));
 }
 async function status() {
   const state = await read('state') || {};
@@ -73,10 +69,10 @@ async function install(version, progress) {
   if (!validVersion(version)) throw Error('Invalid release version.');
   // A cached manifest allows retrying apply after a save failure, including offline.
   const manifest = validate(await read(`release:${version}`) || await (await download(`/releases/${version}.json`)).json(), version);
-  for (const [index, asset] of manifest.assets.entries()) {
-    progress(`Checking and saving app files · ${index + 1} / ${manifest.assets.length}`);
-    await file(asset, true);
-  }
+  const cache = await caches.open(FILES);
+  await stage(manifest.assets, asset => filePolicy(cache, asset), (index, count) =>
+    progress(`Checking and saving app files · ${index + 1} / ${count}`));
+
   if (!await complete(manifest)) throw Error('The download is incomplete. Your current app is unchanged.');
   const state = await read('state') || {};
   // Keep all previous manifests/files: an open tab may still request an old lazy chunk.
@@ -118,14 +114,14 @@ async function serve(request) {
   const selected = state?.selected && await read(`release:${state.selected}`);
   if (selected?.routes[url.pathname]) {
     const asset = selected.assets.find(asset => asset.url === selected.routes[url.pathname]);
-    return await file(asset, true);
+    return await file(asset);
   }
   // Immutable URLs work for both the selected release and older open tabs.
   const catalog = await read('catalog') || [];
   for (const version of catalog) {
     const manifest = await read(`release:${version}`);
     const asset = manifest?.assets.find(asset => asset.url === url.pathname);
-    if (asset) return await file(asset, true);
+    if (asset) return await file(asset);
   }
   return fetch(request);
 }
